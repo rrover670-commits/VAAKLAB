@@ -1,701 +1,146 @@
-
-<script type="module">
-import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
-
-(function(){
-"use strict";
-
-const $=id=>document.getElementById(id);
-
-let clips=[];
-let recorder=null;
-let stream=null;
-let audioCtx=null;
-let analyser=null;
-let raf=null;
-let stopping=false;
-let clipIndex=0;
-let mimeType="";
-let timer=null;
-let segmentTimer=null;
-let startTime=0;
-
-let transcriber=null;
-let transcriberPromise=null;
-let transcriptionQueue=Promise.resolve();
-
-function showStatus(t){
- $("mainStatus").textContent=t;
-}
-
-function chooseMime(){
- const types=["audio/webm;codecs=opus","audio/webm","audio/ogg;codecs=opus"];
- for(const t of types){
-  if(MediaRecorder.isTypeSupported(t))return t;
- }
- return "";
-}
-
-function meter(){
- if(!analyser)return;
-
- const data=new Uint8Array(analyser.fftSize);
- analyser.getByteTimeDomainData(data);
-
- let sum=0;
- for(let x of data){
-  const v=(x-128)/128;
-  sum+=v*v;
- }
-
- const rms=Math.sqrt(sum/data.length);
- const level=rms>0?20*Math.log10(rms):-90;
-
- $("level").style.width=Math.max(0,Math.min(100,(level+60)/60*100))+"%";
- $("levelText").textContent="Input RMS: "+level.toFixed(1)+" dBFS";
-
- raf=requestAnimationFrame(meter);
-}
-
-function startSegment(){
- if(stopping||!stream)return;
-
- const parts=[];
- const options=mimeType?{mimeType}:{};
-
- try{
-  recorder=new MediaRecorder(stream,options);
- }catch(e){
-  showStatus("Recording Error: "+e.message);
-  stopAll();
-  return;
- }
-
- const current=recorder;
-
- current.ondataavailable=e=>{
-  if(e.data&&e.data.size)parts.push(e.data);
- };
-
- current.onstop=()=>{
-  if(parts.length){
-   const blob=new Blob(parts,{type:current.mimeType||mimeType});
-   processAudio(blob).catch(e=>{
-    showStatus("Processing Error: "+e.message);
-   });
-  }
-
-  // AI processing does not stop the next recording.
-  if(!stopping)startSegment();
- };
-
- current.start();
-
- segmentTimer=setTimeout(()=>{
-  if(!stopping&&current.state==="recording"){
-   current.stop();
-  }
- },Number($("duration").value)*1000);
-}
-
-async function decodeAudio(blob){
- const ctx=new AudioContext();
-
- try{
-  return await ctx.decodeAudioData(await blob.arrayBuffer());
- }finally{
-  await ctx.close().catch(()=>{});
- }
-}
-
-function convertMono(buffer){
- const len=buffer.length;
- const mono=new Float32Array(len);
-
- for(let ch=0;ch<buffer.numberOfChannels;ch++){
-  const data=buffer.getChannelData(ch);
-  for(let i=0;i<len;i++){
-   mono[i]+=data[i]/buffer.numberOfChannels;
-  }
- }
-
- const rate=buffer.sampleRate;
- const target=16000;
- const outLen=Math.floor(len*target/rate);
- const out=new Float32Array(outLen);
-
- for(let i=0;i<outLen;i++){
-  const p=i*rate/target;
-  const left=Math.floor(p);
-  const right=Math.min(left+1,len-1);
-  const frac=p-left;
-  out[i]=mono[left]*(1-frac)+mono[right]*frac;
- }
-
- return out;
-}
-
-function makeWav(samples){
- const rate=16000;
- const buffer=new ArrayBuffer(44+samples.length*2);
- const view=new DataView(buffer);
-
- function writeText(offset,str){
-  for(let i=0;i<str.length;i++){
-   view.setUint8(offset+i,str.charCodeAt(i));
-  }
- }
-
- writeText(0,"RIFF");
- view.setUint32(4,36+samples.length*2,true);
- writeText(8,"WAVE");
- writeText(12,"fmt ");
- view.setUint32(16,16,true);
- view.setUint16(20,1,true);
- view.setUint16(22,1,true);
- view.setUint32(24,rate,true);
- view.setUint32(28,rate*2,true);
- view.setUint16(32,2,true);
- view.setUint16(34,16,true);
- writeText(36,"data");
- view.setUint32(40,samples.length*2,true);
-
- let peak=0,sum=0,clipped=0,silence=0;
-
- for(let i=0;i<samples.length;i++){
-  const x=Math.max(-1,Math.min(1,samples[i]));
-  const a=Math.abs(x);
-
-  peak=Math.max(peak,a);
-  sum+=x*x;
-
-  if(a>=.999)clipped++;
-  if(a<.001)silence++;
-
-  view.setInt16(
-   44+i*2,
-   Math.round(x<0?x*32768:x*32767),
-   true
-  );
- }
-
- return {
-  blob:new Blob([buffer],{type:"audio/wav"}),
-  peak,
-  rms:Math.sqrt(sum/samples.length),
-  clipped,
-  silence:silence/samples.length
- };
-}
-
-function db(x){
- return x>0?20*Math.log10(x):-90;
-}
-
-// Load the multilingual Whisper model once.
-// Model runs in the browser using WASM/CPU.
-async function loadAI(){
-
- if(transcriber)return transcriber;
-
- if(transcriberPromise)return transcriberPromise;
-
- transcriberPromise=(async()=>{
-
-  showStatus("Whisper Tiny Model डाउनलोड/लोड हो रहा है। पहली बार समय लग सकता है...");
-
-  try{
-
-   transcriber=await pipeline(
-    "automatic-speech-recognition",
-    "onnx-community/whisper-tiny",
-    {
-     dtype:"q8",
-     progress_callback:p=>{
-      if(p.status==="progress"){
-       showStatus(
-        "AI Model डाउनलोड हो रहा है: "+
-        (p.file||"Model")+" "+
-        Math.round(p.progress||0)+"%"
-       );
-      }else if(p.status==="done"){
-       showStatus("Model file तैयार: "+(p.file||""));
-      }
-     }
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VAAKLAB - फ्री हिंदी ट्रांसक्रिप्शन</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; padding: 20px; background: #0f172a; color: #f8fafc;
+      display: flex; flex-direction: column; align-items: center; min-height: 100vh;
     }
-   );
-
-   showStatus("Whisper Tiny तैयार है। अब हिंदी Transcript बन सकता है।");
-   return transcriber;
-
-  }catch(e){
-   transcriber=null;
-   transcriberPromise=null;
-   throw e;
-  }
-
- })();
-
- return transcriberPromise;
-}
-
-// Process clips one by one to avoid high phone memory use.
-function queueTranscription(clip){
- transcriptionQueue=transcriptionQueue
-  .then(()=>transcribeClip(clip))
-  .catch(error=>{
-   if(clips.includes(clip)){
-    clip.aiStatus="Error: "+error.message;
-    clip.aiError=true;
-    renderClip(clip);
-   }
-  });
-
- return transcriptionQueue;
-}
-
-async function transcribeClip(c){
-
- if(!clips.includes(c))return;
-
- c.aiStatus="Whisper AI लोड हो रहा है...";
- renderClip(c);
-
- try{
-
-  const ai=await loadAI();
-
-  if(!clips.includes(c))return;
-
-  c.aiStatus="ऑडियो से हिंदी Transcript बनाया जा रहा है...";
-  renderClip(c);
-
-  // The audio is processed locally in the browser.
-  const result=await ai(c.samples,{
-   sampling_rate:16000,
-   language:"hindi",
-   task:"transcribe"
-  });
-
-  if(!clips.includes(c))return;
-
-  c.transcript=(result.text||"").trim();
-  c.aiStatus=c.transcript
-   ?"Hindi AI Transcript तैयार"
-   :"आवाज स्पष्ट नहीं मिली। Retry करें।";
-
-  c.aiError=false;
-
- }catch(e){
-
-  c.aiStatus="AI Error: "+e.message;
-  c.aiError=true;
-
- }
-
- renderClip(c);
- updateStats();
-}
-
-async function processAudio(blob){
-
- const decoded=await decodeAudio(blob);
- const samples=convertMono(decoded);
- const result=makeWav(samples);
- const duration=samples.length/16000;
-
- if(duration<.35)return;
-
- clipIndex++;
-
- const id="clip_"+String(clipIndex).padStart(3,"0");
- const peak=db(result.peak);
- const rms=db(result.rms);
- const warnings=[];
-
- if(peak>-1)warnings.push("Peak बहुत ऊँचा");
- if(peak<-30)warnings.push("आवाज बहुत धीमी");
- if(result.clipped)warnings.push("Clipping मिली");
- if(result.silence>.25)warnings.push("Silence अधिक है");
- if(duration<Number($("duration").value)*.65){
-  warnings.push("क्लिप छोटी है");
- }
-
- const clip={
-  id,
-  blob:result.blob,
-  samples,
-  transcript:"",
-  aiStatus:"AI Queue में...",
-  aiError:false,
-  duration,
-  peak,
-  rms,
-  clipped:result.clipped,
-  silence:result.silence,
-  warnings,
-  url:URL.createObjectURL(result.blob)
- };
-
- clips.push(clip);
- renderClip(clip);
- updateStats();
-
- showStatus(id+" तैयार • AI Transcription Queue में जोड़ा गया।");
-
- queueTranscription(clip);
-}
-
-function escapeHTML(s){
- return String(s).replace(/[&<>"']/g,c=>({
-  "&":"&amp;",
-  "<":"&lt;",
-  ">":"&gt;",
-  '"':"&quot;",
-  "'":"&#39;"
- })[c]);
-}
-
-function download(blob,name){
- const url=URL.createObjectURL(blob);
- const a=document.createElement("a");
-
- a.href=url;
- a.download=name;
-
- document.body.appendChild(a);
- a.click();
- a.remove();
-
- setTimeout(()=>URL.revokeObjectURL(url),2000);
-}
-
-function renderClip(c){
-
- let div=$(c.id);
-
- if(!div){
-  div=document.createElement("div");
-  div.className="clip";
-  div.id=c.id;
-  $("clips").appendChild(div);
- }
-
- div.innerHTML=
- '<strong>'+c.id+'</strong>'+
- '<p class="small">'+c.duration.toFixed(2)+
- ' सेकंड • WAV • Mono • 16 kHz • PCM 16-bit</p>'+
- '<audio controls src="'+c.url+'"></audio>'+
- '<p class="small">Peak: '+c.peak.toFixed(1)+
- ' dBFS | RMS: '+c.rms.toFixed(1)+
- ' dBFS | Clipping: '+c.clipped+
- ' | Silence: '+(c.silence*100).toFixed(1)+'%<br>'+
- escapeHTML(c.warnings.join(" • ")||"बुनियादी जाँच ठीक")+
- '</p>'+
- '<p class="aiStatus">'+escapeHTML(c.aiStatus)+'</p>'+
- '<label>Hindi Transcript</label>'+
- '<textarea placeholder="AI Transcript यहाँ आएगा">'+
- escapeHTML(c.transcript)+'</textarea>'+
- '<button class="secondary" data-retry>Retry AI</button>'+
- '<button class="secondary" data-wav>WAV डाउनलोड</button>'+
- '<button class="secondary" data-txt>TXT डाउनलोड</button>'+
- '<button class="danger" data-delete>Delete Clip</button>';
-
- div.querySelector("textarea").addEventListener("input",e=>{
-  c.transcript=e.target.value;
-  updateStats();
- });
-
- div.querySelector("[data-retry]").onclick=()=>{
-  c.aiError=false;
-  queueTranscription(c);
- };
-
- div.querySelector("[data-wav]").onclick=()=>{
-  download(c.blob,c.id+".wav");
- };
-
- div.querySelector("[data-txt]").onclick=()=>{
-  download(
-   new Blob([c.transcript],{
-    type:"text/plain;charset=utf-8"
-   }),
-   c.id+".txt"
-  );
- };
-
- div.querySelector("[data-delete]").onclick=()=>{
-  removeClip(c.id);
- };
-}
-
-function removeClip(id){
-
- const i=clips.findIndex(c=>c.id===id);
- if(i<0)return;
-
- URL.revokeObjectURL(clips[i].url);
- clips.splice(i,1);
-
- $(id).remove();
-
- if(!clips.length){
-  $("clips").textContent="अभी कोई क्लिप नहीं है।";
- }
-
- updateStats();
-}
-
-function updateStats(){
-
- $("clipCount").textContent=clips.length;
-
- $("totalTime").textContent=
-  clips.reduce((a,c)=>a+c.duration,0).toFixed(1);
-
- $("transcriptCount").textContent=
-  clips.reduce((a,c)=>
-   a+(c.transcript.trim()
-    ?c.transcript.trim().split(/\s+/).length:0),0);
-
- $("exportBtn").disabled=!clips.length;
- $("csvBtn").disabled=!clips.length;
-}
-
-async function startAll(){
-
- if(!navigator.mediaDevices||
-    !navigator.mediaDevices.getUserMedia){
-
-  showStatus("Microphone के लिए HTTPS और Chrome जरूरी है।");
-  return;
- }
-
- try{
-
-  stream=await navigator.mediaDevices.getUserMedia({
-   audio:{
-    channelCount:1,
-    echoCancellation:false,
-    noiseSuppression:false,
-    autoGainControl:false
-   }
-  });
-
-  audioCtx=new AudioContext();
-
-  const source=audioCtx.createMediaStreamSource(stream);
-  analyser=audioCtx.createAnalyser();
-  analyser.fftSize=1024;
-
-  source.connect(analyser);
-
-  stopping=false;
-  startTime=Date.now();
-  mimeType=chooseMime();
-
-  $("startBtn").disabled=true;
-  $("stopBtn").disabled=false;
-
-  $("micStatus").textContent=
-   "Microphone चालू • Local AI Transcription";
-
-  meter();
-  startSegment();
-  updateTimer();
-
-  showStatus(
-   "Recording चालू। हर "+$("duration").value+
-   " सेकंड पर क्लिप बनेगी।"
-  );
-
- }catch(e){
-
-  showStatus("Microphone Error: "+e.message);
-  stopAll();
-
- }
-}
-
-function updateTimer(){
-
- if(stopping)return;
-
- const seconds=Math.floor((Date.now()-startTime)/1000);
-
- $("timer").textContent=
-  String(Math.floor(seconds/60)).padStart(2,"0")+":"+
-  String(seconds%60).padStart(2,"0");
-
- timer=setTimeout(updateTimer,250);
-}
-
-function stopAll(){
-
- stopping=true;
-
- clearTimeout(timer);
- clearTimeout(segmentTimer);
-
- if(recorder&&recorder.state==="recording"){
-  try{recorder.stop()}catch(e){}
- }
-
- if(stream){
-  stream.getTracks().forEach(t=>t.stop());
-  stream=null;
- }
-
- if(raf)cancelAnimationFrame(raf);
-
- analyser=null;
-
- $("startBtn").disabled=false;
- $("stopBtn").disabled=true;
- $("micStatus").textContent="Microphone बंद";
-
- if(audioCtx){
-  audioCtx.close().catch(()=>{});
-  audioCtx=null;
- }
-}
-
-$("startBtn").onclick=startAll;
-
-$("stopBtn").onclick=()=>{
- stopAll();
- showStatus("Recording रोक दी गई। अंतिम क्लिप प्रोसेस होगी।");
-};
-
-$("clearBtn").onclick=()=>{
-
- if(!confirm("क्या सभी क्लिप हटानी हैं?"))return;
-
- stopAll();
-
- clips.forEach(c=>URL.revokeObjectURL(c.url));
- clips=[];
- clipIndex=0;
-
- $("clips").textContent="अभी कोई क्लिप नहीं है।";
-
- updateStats();
- showStatus("सभी क्लिप हटा दी गईं।");
-};
-
-function csvEscape(v){
- return '"'+String(v??"").replace(/"/g,'""')+'"';
-}
-
-function manifest(){
-
- const rows=[[
-  "clip_id","speaker_id","language","description",
-  "duration_seconds","sample_rate","channels",
-  "encoding","bit_depth","transcript",
-  "peak_dbfs","rms_dbfs","clipping_samples",
-  "silence_percent","warnings"
- ]];
-
- clips.forEach(c=>rows.push([
-  c.id,$("speaker").value,"hi-IN",$("description").value,
-  c.duration.toFixed(3),16000,1,"PCM",16,c.transcript,
-  c.peak.toFixed(2),c.rms.toFixed(2),c.clipped,
-  (c.silence*100).toFixed(2),c.warnings.join("; ")
- ]));
-
- return rows.map(r=>r.map(csvEscape).join(",")).join("\r\n");
-}
-
-$("csvBtn").onclick=()=>{
-
- download(
-  new Blob(["\ufeff"+manifest()],{
-   type:"text/csv;charset=utf-8"
-  }),
-  "VAAKLAB_manifest.csv"
- );
-
-};
-
-$("exportBtn").onclick=async()=>{
-
- if(!window.JSZip){
-  $("exportStatus").textContent=
-   "ZIP library लोड नहीं हुई। इंटरनेट चालू करके Refresh करें।";
-  return;
- }
-
- $("exportBtn").disabled=true;
- $("exportStatus").textContent=
-  "AI Transcription पूरी होने का इंतजार...";
-
- try{
-
-  await transcriptionQueue;
-
-  const zip=new JSZip();
-  const audio=zip.folder("audio");
-  const texts=zip.folder("transcripts");
-
-  clips.forEach(c=>{
-   audio.file(c.id+".wav",c.blob);
-   texts.file(c.id+".txt",c.transcript);
-  });
-
-  zip.file("manifest.csv","\ufeff"+manifest());
-
-  const report=[[
-   "clip_id","peak_dbfs","rms_dbfs",
-   "clipping","silence_percent","warnings"
-  ]];
-
-  clips.forEach(c=>report.push([
-   c.id,c.peak,c.rms,c.clipped,
-   (c.silence*100).toFixed(2),c.warnings.join("; ")
-  ]));
-
-  zip.file(
-   "quality_report.csv",
-   report.map(r=>r.map(csvEscape).join(",")).join("\r\n")
-  );
-
-  zip.file("README.txt",
-   "VAAKLAB HINDI AUDIO DATASET\n"+
-   "Audio: WAV PCM 16-bit Mono 16000 Hz.\n"+
-   "Transcription: Local Whisper Tiny model.\n"+
-   "Please manually verify every transcript.\n"+
-   "Ensure speaker consent and usage rights.\n"
-  );
-
-  const output=await zip.generateAsync({
-   type:"blob",
-   compression:"DEFLATE",
-   compressionOptions:{level:5}
-  });
-
-  download(
-   output,
-   "VAAKLAB_Hindi_Dataset_"+
-   new Date().toISOString().slice(0,10)+".zip"
-  );
-
-  $("exportStatus").textContent=
-   "ZIP तैयार है। "+clips.length+" क्लिप शामिल हैं।";
-
- }catch(e){
-
-  $("exportStatus").textContent="Export Error: "+e.message;
-
- }
-
- $("exportBtn").disabled=false;
-};
-
-updateStats();
-
-})();
-</script>
-</script>
+    .container {
+      width: 100%; max-width: 600px; background: #1e293b;
+      padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+    }
+    h1 { margin: 0 0 8px; font-size: 24px; color: #38bdf8; text-align: center; }
+    p.sub { margin: 0 0 20px; font-size: 14px; color: #94a3b8; text-align: center; }
+    .status-box {
+      background: #0f172a; padding: 10px 14px; border-radius: 8px;
+      font-size: 13px; color: #fbbf24; margin-bottom: 16px; text-align: center;
+    }
+    .controls { display: flex; gap: 12px; justify-content: center; margin-bottom: 20px; }
+    button {
+      padding: 12px 20px; border: none; border-radius: 10px; font-size: 15px;
+      font-weight: 600; cursor: pointer; transition: 0.2s;
+    }
+    #btnRecord { background: #ef4444; color: white; }
+    #btnRecord:disabled { background: #64748b; cursor: not-allowed; }
+    #btnStop { background: #3b82f6; color: white; }
+    #btnStop:disabled { background: #475569; cursor: not-allowed; }
+    #btnCopy { background: #10b981; color: white; width: 100%; margin-top: 12px; }
+    textarea {
+      width: 100%; height: 180px; background: #0f172a; color: #f8fafc;
+      border: 1px solid #334155; border-radius: 10px; padding: 14px;
+      font-size: 16px; line-height: 1.5; resize: vertical;
+    }
+    .loader { display: none; text-align: center; margin: 10px 0; color: #38bdf8; font-size: 14px; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <h1>🎙️ VAAKLAB हिंदी ट्रांसक्रिप्शन</h1>
+    <p class="sub">100% फ्री • बिना API Key • सीधे ब्राउज़र में AI</p>
+
+    <div id="status" class="status-box">तैयार है। रिकॉर्डिंग शुरू करने के लिए बटन दबाएं।</div>
+
+    <div class="controls">
+      <button id="btnRecord">● रिकॉर्ड शुरू करें</button>
+      <button id="btnStop" disabled>■ रोकें और लिखें</button>
+    </div>
+
+    <div id="loader" class="loader">⏳ AI मॉडल लोड हो रहा है / ऑडियो लिखा जा रहा है... (पहली बार 30-40 सेकंड लग सकते हैं)</div>
+
+    <textarea id="output" placeholder="आपकी हिंदी आवाज़ यहाँ टेक्स्ट में लिखी जाएगी..."></textarea>
+    <button id="btnCopy">📋 टेक्स्ट कॉपी करें</button>
+  </div>
+
+  <script type="module">
+    import { pipeline } from "https://jsdelivr.net";
+
+    const $ = (id) => document.getElementById(id);
+    const btnRecord = $("btnRecord");
+    const btnStop = $("btnStop");
+    const btnCopy = $("btnCopy");
+    const statusBox = $("status");
+    const loader = $("loader");
+    const output = $("output");
+
+    let transcriber = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+
+    // AI मॉडल लोड करने का फंक्शन
+    async function loadModel() {
+      if (!transcriber) {
+        loader.style.display = "block";
+        statusBox.textContent = "फ्री Whisper AI मॉडल डाउनलोड हो रहा है (कृपया प्रतीक्षा करें)...";
+        transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-small");
+      }
+      return transcriber;
+    }
+
+    // रिकॉर्डिंग शुरू करना
+    btnRecord.onclick = async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) audioChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const audioBlob = new Blob(audioChunks, { type: "audio/webm" });
+          const audioUrl = URL.createObjectURL(audioBlob);
+
+          try {
+            const model = await loadModel();
+            statusBox.textContent = "हिंदी में ट्रांसक्रिप्शन हो रहा है...";
+            loader.style.display = "block";
+
+            const result = await model(audioUrl, {
+              language: "hindi",
+              task: "transcribe",
+            });
+
+            output.value += (output.value ? "\n" : "") + result.text.trim();
+            statusBox.textContent = "✅ ट्रांसक्रिप्शन पूरा हुआ!";
+          } catch (err) {
+            statusBox.textContent = "❌ त्रुटि: " + err.message;
+          } finally {
+            loader.style.display = "none";
+            btnRecord.disabled = false;
+          }
+        };
+
+        mediaRecorder.start();
+        btnRecord.disabled = true;
+        btnStop.disabled = false;
+        statusBox.textContent = "🔴 रिकॉर्डिंग चालू है... बोलना शुरू करें";
+      } catch (err) {
+        statusBox.textContent = "❌ माइक की अनुमति नहीं मिली: " + err.message;
+      }
+    };
+
+    // रिकॉर्डिंग रोकना
+    btnStop.onclick = () => {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+        btnStop.disabled = true;
+      }
+    };
+
+    // टेक्स्ट कॉपी करना
+    btnCopy.onclick = () => {
+      if (!output.value) return;
+      navigator.clipboard.writeText(output.value);
+      statusBox.textContent = "📋 टेक्स्ट कॉपी हो गया!";
+    };
+  </script>
 </body>
 </html>
