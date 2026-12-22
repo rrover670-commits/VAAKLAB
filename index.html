@@ -1,146 +1,253 @@
-<!DOCTYPE html>
+const PAGE = String.raw`<!DOCTYPE html>
 <html lang="hi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VAAKLAB - फ्री हिंदी ट्रांसक्रिप्शन</title>
+  <title>VAAKLAB Studio</title>
+  <script src="https://cloudflare.com"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body {
-      margin: 0; padding: 20px; background: #0f172a; color: #f8fafc;
-      display: flex; flex-direction: column; align-items: center; min-height: 100vh;
-    }
-    .container {
-      width: 100%; max-width: 600px; background: #1e293b;
-      padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
-    }
-    h1 { margin: 0 0 8px; font-size: 24px; color: #38bdf8; text-align: center; }
-    p.sub { margin: 0 0 20px; font-size: 14px; color: #94a3b8; text-align: center; }
-    .status-box {
-      background: #0f172a; padding: 10px 14px; border-radius: 8px;
-      font-size: 13px; color: #fbbf24; margin-bottom: 16px; text-align: center;
-    }
-    .controls { display: flex; gap: 12px; justify-content: center; margin-bottom: 20px; }
-    button {
-      padding: 12px 20px; border: none; border-radius: 10px; font-size: 15px;
-      font-weight: 600; cursor: pointer; transition: 0.2s;
-    }
-    #btnRecord { background: #ef4444; color: white; }
-    #btnRecord:disabled { background: #64748b; cursor: not-allowed; }
-    #btnStop { background: #3b82f6; color: white; }
-    #btnStop:disabled { background: #475569; cursor: not-allowed; }
-    #btnCopy { background: #10b981; color: white; width: 100%; margin-top: 12px; }
-    textarea {
-      width: 100%; height: 180px; background: #0f172a; color: #f8fafc;
-      border: 1px solid #334155; border-radius: 10px; padding: 14px;
-      font-size: 16px; line-height: 1.5; resize: vertical;
-    }
-    .loader { display: none; text-align: center; margin: 10px 0; color: #38bdf8; font-size: 14px; }
+    body { margin: 0; padding: 16px; background: #0b1120; color: #f1f5f9; display: flex; justify-content: center; }
+    .wrap { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
+    header { text-align: center; padding: 12px; background: #1e293b; border-radius: 14px; border: 1px solid #334155; }
+    header h1 { margin: 0; font-size: 26px; color: #38bdf8; letter-spacing: 1px; }
+    header p { margin: 4px 0 0; color: #94a3b8; font-size: 14px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 18px; }
+    .card h2 { margin: 0 0 12px; font-size: 18px; color: #e2e8f0; border-bottom: 1px solid #334155; padding-bottom: 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+    button, select { padding: 10px 16px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; }
+    select { background: #0f172a; color: #f8fafc; border: 1px solid #475569; }
+    .btn-primary { background: #0284c7; color: #fff; }
+    .btn-warn { background: #d97706; color: #fff; }
+    .btn-rec { background: #dc2626; color: #fff; }
+    .btn-stop { background: #475569; color: #fff; }
+    .btn-success { background: #059669; color: #fff; }
+    .btn-danger { background: #991b1b; color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .dur-btn { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; }
+    .dur-btn.active { background: #38bdf8; color: #0f172a; border-color: #38bdf8; }
+    .status { background: #0f172a; padding: 10px 12px; border-radius: 8px; font-size: 13px; color: #fbbf24; margin-bottom: 10px; }
+    .hint { font-size: 12px; color: #94a3b8; margin: 6px 0 0; }
+    .clip-item { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .clip-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #94a3b8; }
+    audio { width: 100%; height: 36px; }
+    textarea { width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 8px; font-size: 15px; resize: vertical; min-height: 54px; }
+    .toggle-box { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #38bdf8; margin-bottom: 10px; }
+    footer { text-align: center; font-size: 12px; color: #64748b; padding: 8px; }
   </style>
 </head>
 <body>
+<div class="wrap">
+  <header>
+    <h1>VAAKLAB</h1>
+    <p>Hindi Speech & Dataset Studio</p>
+  </header>
 
-  <div class="container">
-    <h1>🎙️ VAAKLAB हिंदी ट्रांसक्रिप्शन</h1>
-    <p class="sub">100% फ्री • बिना API Key • सीधे ब्राउज़र में AI</p>
-
-    <div id="status" class="status-box">तैयार है। रिकॉर्डिंग शुरू करने के लिए बटन दबाएं।</div>
-
-    <div class="controls">
-      <button id="btnRecord">● रिकॉर्ड शुरू करें</button>
-      <button id="btnStop" disabled>■ रोकें और लिखें</button>
+  <section class="card">
+    <h2>1. AI मॉडल सेटअप</h2>
+    <div id="modelStatus" class="status">मॉडल लोड नहीं है। पहली बार इंटरनेट जरूरी है।</div>
+    <div class="row">
+      <button id="btnLoadModel" class="btn-primary">मॉडल लोड करें</button>
+      <button id="btnRetryModel" class="btn-warn" style="display:none;">पुनः प्रयास करें</button>
     </div>
+    <p class="hint">Whisper Tiny (q8): लोड होने पर सारा काम आपके ब्राउज़र में मुफ़्त होता है।</p>
+  </section>
 
-    <div id="loader" class="loader">⏳ AI मॉडल लोड हो रहा है / ऑडियो लिखा जा रहा है... (पहली बार 30-40 सेकंड लग सकते हैं)</div>
+  <section class="card">
+    <h2>2. रिकॉर्डिंग सेटिंग्स</h2>
+    <div class="row">
+      <span>क्लिप समय:</span>
+      <button class="dur-btn active" data-sec="10">10 सेकंड</button>
+      <button class="dur-btn" data-sec="12">12 सेकंड</button>
+      <button class="dur-btn" data-sec="15">15 सेकंड</button>
+    </div>
+    <div class="row">
+      <label for="langSelect">भाषा:</label>
+      <select id="langSelect">
+        <option value="hindi" selected>Hindi</option>
+        <option value="english">English</option>
+      </select>
+    </div>
+    <div class="toggle-box">
+      <input type="checkbox" id="autoTranscribe" checked />
+      <label for="autoTranscribe">ऑटो-ट्रांसक्राइब चालू रखें (हर क्लिप कटते ही अपने आप टेक्स्ट बनेगा)</label>
+    </div>
+    <div class="row">
+      <button id="btnStart" class="btn-rec">Start Recording</button>
+      <button id="btnStop" class="btn-stop" disabled>Stop Recording</button>
+    </div>
+    <div id="recStatus" class="status">रिकॉर्डिंग शुरू करने के लिए बटन दबाएं।</div>
+  </section>
 
-    <textarea id="output" placeholder="आपकी हिंदी आवाज़ यहाँ टेक्स्ट में लिखी जाएगी..."></textarea>
-    <button id="btnCopy">📋 टेक्स्ट कॉपी करें</button>
-  </div>
+  <section class="card">
+    <h2>3. डेटासेट सारांश</h2>
+    <div id="summaryText" class="status">अभी कोई क्लिप नहीं है।</div>
+    <div class="row">
+      <button id="btnTranscribeAll" class="btn-primary">सभी लिखें</button>
+      <button id="btnZip" class="btn-success">ZIP डाउनलोड</button>
+      <button id="btnCsv" class="btn-warn">CSV डाउनलोड</button>
+      <button id="btnClear" class="btn-danger">सभी हटाएं</button>
+    </div>
+  </section>
 
-  <script type="module">
-    import { pipeline } from "https://jsdelivr.net";
+  <section class="card">
+    <h2>4. रिकॉर्ड की गई क्लिप्स</h2>
+    <div id="clipsList"><p class="hint">रिकॉर्डिंग के बाद क्लिप्स यहां दिखेंगी।</p></div>
+  </section>
 
-    const $ = (id) => document.getElementById(id);
-    const btnRecord = $("btnRecord");
-    const btnStop = $("btnStop");
-    const btnCopy = $("btnCopy");
-    const statusBox = $("status");
-    const loader = $("loader");
-    const output = $("output");
+  <footer>VAAKLAB Studio · Local Browser AI</footer>
+</div>
 
-    let transcriber = null;
-    let mediaRecorder = null;
-    let audioChunks = [];
+<script type="module">
+  import { pipeline } from "https://jsdelivr.net";
 
-    // AI मॉडल लोड करने का फंक्शन
-    async function loadModel() {
-      if (!transcriber) {
-        loader.style.display = "block";
-        statusBox.textContent = "फ्री Whisper AI मॉडल डाउनलोड हो रहा है (कृपया प्रतीक्षा करें)...";
-        transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-small");
-      }
+  const $ = (id) => document.getElementById(id);
+  let transcriber = null;
+  let isModelLoading = false;
+  let clipDuration = 10;
+  let clips = [];
+  let queue = [];
+  let isProcessingQueue = false;
+
+  let stream = null;
+  let recorder = null;
+  let chunkTimer = null;
+  let isRecording = false;
+  let currentChunks = [];
+
+  // अवधि चयन
+  document.querySelectorAll(".dur-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".dur-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      clipDuration = Number(btn.dataset.sec);
+    };
+  });
+
+  // मॉडल लोडिंग
+  async function initModel() {
+    if (transcriber || isModelLoading) return transcriber;
+    isModelLoading = true;
+    $("btnLoadModel").disabled = true;
+    $("btnRetryModel").style.display = "none";
+    $("modelStatus").textContent = "⏳ AI मॉडल डाउनलोड हो रहा है... कृपया प्रतीक्षा करें।";
+    try {
+      transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny");
+      $("modelStatus").textContent = "✅ मॉडल तैयार है! अब रिकॉर्डिंग या ट्रांसक्रिप्शन कर सकते हैं।";
+      processQueue();
       return transcriber;
+    } catch (err) {
+      $("modelStatus").textContent = "❌ मॉडल लोड विफल: " + err.message;
+      $("btnRetryModel").style.display = "inline-block";
+      $("btnLoadModel").disabled = false;
+      return null;
+    } finally {
+      isModelLoading = false;
+    }
+  }
+
+  $("btnLoadModel").onclick = initModel;
+  $("btnRetryModel").onclick = initModel;
+
+  // ऑटोमैटिक क्यू प्रोसेसर
+  async function processQueue() {
+    if (isProcessingQueue || queue.length === 0) return;
+    if (!transcriber) {
+      await initModel();
+      if (!transcriber) return;
+    }
+    isProcessingQueue = true;
+    while (queue.length > 0) {
+      const clipId = queue.shift();
+      const clip = clips.find((c) => c.id === clipId);
+      if (!clip) continue;
+      clip.status = "⏳ लिखा जा रहा है...";
+      renderClips();
+      try {
+        const res = await transcriber(clip.url, {
+          language: $("langSelect").value,
+          task: "transcribe",
+        });
+        clip.text = res.text.trim();
+        clip.status = "✅ पूर्ण";
+      } catch (e) {
+        clip.status = "❌ त्रुटि";
+      }
+      renderClips();
+    }
+    isProcessingQueue = false;
+  }
+
+  function enqueueClip(id) {
+    if (!queue.includes(id)) queue.push(id);
+    processQueue();
+  }
+
+  // नया सेगमेंट शुरू करना (ऑटो कटिंग के लिए)
+  function startSegment() {
+    if (!isRecording || !stream) return;
+    currentChunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) currentChunks.push(e.data);
+    };
+    recorder.onstop = () => {
+      if (currentChunks.length > 0) {
+        const blob = new Blob(currentChunks, { type: "audio/webm" });
+        const url = URL.createObjectURL(blob);
+        const id = "clip_" + String(clips.length + 1).padStart(3, "0");
+        const clipObj = { id, blob, url, text: "", status: "प्रतीक्षारत" };
+        clips.push(clipObj);
+        renderClips();
+        if ($("autoTranscribe").checked) enqueueClip(id);
+      }
+      if (isRecording) startSegment();
+    };
+    recorder.start();
+    clearTimeout(chunkTimer);
+    chunkTimer = setTimeout(() => {
+      if (recorder && recorder.state === "recording") recorder.stop();
+    }, clipDuration * 1000);
+  }
+
+  $("btnStart").onclick = async () => {
+    try {
+      if (!transcriber && $("autoTranscribe").checked) initModel();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      isRecording = true;
+      $("btnStart").disabled = true;
+      $("btnStop").disabled = false;
+      $("recStatus").textContent = `🔴 रिकॉर्डिंग चालू (${clipDuration}s ऑटो-कट)...`;
+      startSegment();
+    } catch (err) {
+      $("recStatus").textContent = "❌ माइक अनुमति नहीं मिली: " + err.message;
+    }
+  };
+
+  $("btnStop").onclick = () => {
+    isRecording = false;
+    clearTimeout(chunkTimer);
+    if (recorder && recorder.state === "recording") recorder.stop();
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    $("btnStart").disabled = false;
+    $("btnStop").disabled = true;
+    $("recStatus").textContent = "⏹ रिकॉर्डिंग रुकी। सभी क्लिप्स सेव हो गई हैं।";
+  };
+
+  function renderClips() {
+    const doneCount = clips.filter((c) => c.text).length;
+    $("summaryText").textContent = clips.length
+      ? `कुल क्लिप्स: ${clips.length} | पूर्ण ट्रांसक्रिप्शन: ${doneCount}`
+      : "अभी कोई क्लिप नहीं है।";
+
+    if (!clips.length) {
+      $("clipsList").innerHTML = `<p class="hint">रिकॉर्डिंग के बाद क्लिप्स यहां दिखेंगी।</p>`;
+      return;
     }
 
-    // रिकॉर्डिंग शुरू करना
-    btnRecord.onclick = async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioChunks = [];
-        mediaRecorder = new MediaRecorder(stream);
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunks.push(e.data);
-        };
-
-        mediaRecorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const audioBlob = new Blob(audioChunks, { type: "audio/webm" });
-          const audioUrl = URL.createObjectURL(audioBlob);
-
-          try {
-            const model = await loadModel();
-            statusBox.textContent = "हिंदी में ट्रांसक्रिप्शन हो रहा है...";
-            loader.style.display = "block";
-
-            const result = await model(audioUrl, {
-              language: "hindi",
-              task: "transcribe",
-            });
-
-            output.value += (output.value ? "\n" : "") + result.text.trim();
-            statusBox.textContent = "✅ ट्रांसक्रिप्शन पूरा हुआ!";
-          } catch (err) {
-            statusBox.textContent = "❌ त्रुटि: " + err.message;
-          } finally {
-            loader.style.display = "none";
-            btnRecord.disabled = false;
-          }
-        };
-
-        mediaRecorder.start();
-        btnRecord.disabled = true;
-        btnStop.disabled = false;
-        statusBox.textContent = "🔴 रिकॉर्डिंग चालू है... बोलना शुरू करें";
-      } catch (err) {
-        statusBox.textContent = "❌ माइक की अनुमति नहीं मिली: " + err.message;
-      }
-    };
-
-    // रिकॉर्डिंग रोकना
-    btnStop.onclick = () => {
-      if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
-        btnStop.disabled = true;
-      }
-    };
-
-    // टेक्स्ट कॉपी करना
-    btnCopy.onclick = () => {
-      if (!output.value) return;
-      navigator.clipboard.writeText(output.value);
-      statusBox.textContent = "📋 टेक्स्ट कॉपी हो गया!";
-    };
-  </script>
+    $("clipsList").innerHTML = clips
+      .map(
+        (c, idx) => `
+        </script>
 </body>
 </html>
